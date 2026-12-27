@@ -122,12 +122,14 @@ jobs:
           echo "NSH_APPIMAGETOOL=$tool" >> "$GITHUB_ENV"
       # why: the runner's AppArmor refuses the user namespaces flatpak-builder needs, so it runs as root.
       # why: as root, flatpak refuses --user when SUDO_COMMAND names a program ending in "flatpak".
+      # why: bwrap on the runner gets "Permission denied" from a rofiles-fuse mount, and nsh passes flatpak-builder no option against it.
       - name: Run Flatpak as root
         run: |
           mkdir -p "$RUNNER_TEMP/bin"
-          for tool in flatpak flatpak-builder; do
-            printf '#!/bin/sh\nexec sudo -H env -u SUDO_COMMAND /usr/bin/%s "$@"\n' "$tool" > "$RUNNER_TEMP/bin/$tool"
-            chmod +x "$RUNNER_TEMP/bin/$tool"
+          for tool in flatpak "flatpak-builder --disable-rofiles-fuse"; do
+            wrapper="$RUNNER_TEMP/bin/${tool%% *}"
+            printf '#!/bin/sh\nexec sudo -H env -u SUDO_COMMAND /usr/bin/%s "$@"\n' "$tool" > "$wrapper"
+            chmod +x "$wrapper"
           done
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
           sudo -H env -u SUDO_COMMAND /usr/bin/flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
