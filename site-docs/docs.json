@@ -1,0 +1,106 @@
+{
+  "$schema": "https://supernsh.dev/schemas/site-docs.v1.json",
+  "slug": "native-deps",
+  "name": "nsh-native-deps",
+  "shortName": "Native Deps",
+  "tagline": "Link, embed and vendor the native SDKs of Native Shell apps from one list in Cargo.toml.",
+  "surface": "Rust + CLI",
+  "install": {
+    "rust": "cargo install nsh-native-deps && cargo add --build nsh-native-deps --no-default-features"
+  },
+  "targets": [
+    "macOS",
+    "iOS",
+    "Android",
+    "Windows",
+    "Linux"
+  ],
+  "features": [
+    {
+      "title": "One list per crate",
+      "body": "[package.metadata.nsh-native-deps] names the libraries for ios, macos, linux, windows and android."
+    },
+    {
+      "title": "Linked from build.rs",
+      "body": "link_declared picks the XCFramework slice or per-processor library for the target being built."
+    },
+    {
+      "title": "Embed after packaging",
+      "body": "The embed command copies dynamic libraries into the package and signs them on Apple platforms."
+    },
+    {
+      "title": "Android without Gradle",
+      "body": "The android commands resolve Maven dependencies, check downloads and vendor the files."
+    }
+  ],
+  "examples": [
+    {
+      "label": "build.rs",
+      "file": "snippets/hero.rs",
+      "displayFile": "build.rs",
+      "lang": "rust"
+    },
+    {
+      "label": "Cargo.toml",
+      "file": "snippets/hero.toml",
+      "displayFile": "Cargo.toml",
+      "lang": "toml"
+    }
+  ],
+  "groups": [
+    {
+      "label": "Getting Started",
+      "tab": "get-started",
+      "items": [
+        {
+          "slug": "overview",
+          "file": "overview.md",
+          "title": "Overview & Installation",
+          "lang": "rust"
+        }
+      ]
+    },
+    {
+      "label": "Guides",
+      "tab": "guides",
+      "items": [
+        {
+          "slug": "guides/link-and-embed",
+          "file": "guides/link-and-embed.md",
+          "title": "Linking & Embedding SDKs",
+          "lang": "rust"
+        },
+        {
+          "slug": "guides/android-libraries",
+          "file": "guides/android-libraries.md",
+          "title": "Android Libraries",
+          "lang": "rust"
+        }
+      ]
+    },
+    {
+      "label": "Examples",
+      "tab": "examples",
+      "items": [
+        {
+          "slug": "examples/basic",
+          "file": "examples/basic.md",
+          "title": "Wrap an SDK in a Crate",
+          "lang": "rust"
+        }
+      ]
+    },
+    {
+      "label": "API Reference",
+      "tab": "api",
+      "items": [
+        {
+          "slug": "api/rust-and-cli",
+          "file": "api/rust-and-cli.md",
+          "title": "Rust API & Commands",
+          "lang": "rust"
+        }
+      ]
+    }
+  ]
+}

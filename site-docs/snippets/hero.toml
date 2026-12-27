@@ -1,0 +1,9 @@
+[build-dependencies]
+nsh-native-deps = { version = "0.2", default-features = false }
+
+[package.metadata.nsh-native-deps]
+ios = ["apple/Scanner.xcframework"]
+macos = ["apple/Scanner.xcframework", { path = "apple/Ads.xcframework", wholeArchive = true }]
+linux = ["vendor/linux/{arch}/libscanner.so"]
+windows = ["vendor/windows/{arch}/scanner.lib", "vendor/windows/{arch}/scanner.dll"]
+android = ["com.google.mlkit:text-recognition:16.0.1"]
