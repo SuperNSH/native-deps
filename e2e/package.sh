@@ -113,7 +113,8 @@ case $os in
     installed="$(cygpath "$LOCALAPPDATA")/Programs/$name"
     runs "$installed/$name.exe"
     MSYS_NO_PATHCONV=1 bounded "$installed/unins000.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
-    unzip -l "$out/$name.msix" | grep -q AppxSignature.p7x || fail "the MSIX package is not signed"
+    "$(cygpath "$SYSTEMROOT")/System32/tar.exe" -tf "$(native "$out/$name.msix")" >"$work/msix.list"
+    grep -q AppxSignature.p7x "$work/msix.list" || fail "the MSIX package is not signed"
     MSYS_NO_PATHCONV=1 makeappx unpack /o /p "$(native "$out/$name.msix")" /d "$(native "$work/msix")" >/dev/null
     runs "$work/msix/$name.exe"
     ;;
