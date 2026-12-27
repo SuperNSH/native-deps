@@ -119,15 +119,9 @@ fn embed_desktop(package: &Path, manifest: &Path) -> anyhow::Result<()> {
 fn desktop_env(
     frameworks: &[nsh_native_deps::Framework],
     target: nsh_native_deps::desktop::DesktopTarget,
-) -> anyhow::Result<String> {
+) -> anyhow::Result<Option<String>> {
     use nsh_native_deps::desktop::Os;
     let mut dirs: Vec<String> = Vec::new();
-    // Linux libraries the executable asks for by a soname they are not
-    // named by (`libscanner.so.1` of `libscanner.so`) are linked so in a
-    // directory of their own.
-    let renamed = std::env::temp_dir()
-        .join("nsh-native-deps")
-        .join(target.triple());
     for library in nsh_native_deps::desktop::carried(frameworks, target)? {
         let dir = library
             .parent()
@@ -138,10 +132,13 @@ fn desktop_env(
             dirs.push(dir);
         }
         if target.os == Os::Linux {
-            link_by_soname(&library, &renamed, &mut dirs)?;
+            link_by_soname(&library, target, &mut dirs)?;
         }
     }
-    Ok(match target.os {
+    if dirs.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(match target.os {
         Os::Linux => format!(
             "export LD_LIBRARY_PATH={}\"${{LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}}\"",
             shell_quote(&dirs.join(":"))
@@ -151,7 +148,7 @@ fn desktop_env(
             "$env:PATH = '{};' + $env:PATH",
             dirs.join(";").replace('\'', "''")
         ),
-    })
+    }))
 }
 
 fn run() -> anyhow::Result<()> {
@@ -221,7 +218,9 @@ fn run() -> anyhow::Result<()> {
             let triple = target.as_deref().unwrap_or(host_triple());
             let frameworks = embed::declared(&manifest(&cli.manifest_path)?, &[triple.into()])?;
             if let Some(desktop) = nsh_native_deps::desktop::DesktopTarget::of_triple(triple) {
-                println!("{}", desktop_env(&frameworks, desktop)?);
+                if let Some(line) = desktop_env(&frameworks, desktop)? {
+                    println!("{line}");
+                }
                 return Ok(());
             }
             let target = Target::of_triple(triple)
@@ -311,10 +310,16 @@ fn run() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Links `library` in `dir` by its soname when it is named otherwise, and
-/// adds `dir` to `dirs` then.
+/// Links `library` by its soname when it is named otherwise, in a directory
+/// of this user's own, and adds that directory to `dirs`.
 #[cfg(unix)]
-fn link_by_soname(library: &Path, dir: &Path, dirs: &mut Vec<String>) -> anyhow::Result<()> {
+fn link_by_soname(
+    library: &Path,
+    target: nsh_native_deps::desktop::DesktopTarget,
+    dirs: &mut Vec<String>,
+) -> anyhow::Result<()> {
+    use sha2::Digest as _;
+    use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
     let Ok(soname) = embed::run(
         "patchelf",
         &["--print-soname".as_ref(), library.as_os_str()],
@@ -325,7 +330,20 @@ fn link_by_soname(library: &Path, dir: &Path, dirs: &mut Vec<String>) -> anyhow:
     if soname.is_empty() || library.file_name().is_some_and(|n| n == soname) {
         return Ok(());
     }
-    std::fs::create_dir_all(dir)?;
+    let cache = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
+        .context("set HOME or XDG_CACHE_HOME: the soname links go in your cache directory")?;
+    let digest = sha2::Sha256::digest(library.as_os_str().as_encoded_bytes());
+    let id: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+    let dir = cache.join("nsh-native-deps").join(target.triple()).join(id);
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)?;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+        .with_context(|| format!("{} is not yours", dir.display()))?;
     let link = dir.join(soname);
     let _ = std::fs::remove_file(&link);
     std::os::unix::fs::symlink(library, &link)
@@ -338,7 +356,11 @@ fn link_by_soname(library: &Path, dir: &Path, dirs: &mut Vec<String>) -> anyhow:
 }
 
 #[cfg(not(unix))]
-fn link_by_soname(_: &Path, _: &Path, _: &mut Vec<String>) -> anyhow::Result<()> {
+fn link_by_soname(
+    _: &Path,
+    _: nsh_native_deps::desktop::DesktopTarget,
+    _: &mut Vec<String>,
+) -> anyhow::Result<()> {
     Ok(())
 }
 
