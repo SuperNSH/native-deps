@@ -8,5 +8,7 @@ publish = false
 nsh-native-deps = { path = "../../crates/nsh-native-deps", default-features = false }
 
 [package.metadata.nsh-native-deps]
+ios = ["vendor/apple/Scanner.xcframework", "vendor/apple/Codec.xcframework"]
+macos = ["vendor/apple/Scanner.xcframework", "vendor/apple/Codec.xcframework"]
 linux = ["vendor/{arch}/libscanner.so", "vendor/{arch}/libcodec.a"]
 windows = ["vendor/{arch}/scanner.lib", "vendor/{arch}/scanner.dll", "vendor/{arch}/codec.lib"]
