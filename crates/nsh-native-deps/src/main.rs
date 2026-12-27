@@ -4,6 +4,8 @@
 
 mod android;
 mod embed;
+mod repack;
+mod resources;
 
 use std::path::{Path, PathBuf};
 
@@ -32,16 +34,23 @@ enum Command {
     /// Copy the dynamic frameworks or shared libraries the app's crates
     /// declare into a package: an `.app` or `.ipa` (the rpath added, signed
     /// again with its entitlements kept), or the directory `nsh package`
-    /// wrote for Linux or Windows (its `.tar.gz`, `.zip` and installer made
-    /// again).
+    /// wrote for Linux or Windows. What `nsh package` made from either
+    /// (update archive, `.pkg`, `.tar.gz`, `.zip`, `.deb`, `.rpm`,
+    /// AppImage, Flatpak, installer, `.msix`) is made again.
     Embed {
         /// The package `nsh package` made: `.nsh/out/<Name>.app`,
         /// `.nsh/out/<Name>.ipa`, `.nsh/out/<Name>`.
         package: PathBuf,
         /// The identity to sign with. Default: the one the package is
-        /// signed with (ad hoc for simulator and macOS packages).
+        /// signed with (ad hoc for simulator and macOS packages). On
+        /// Windows: the `.pfx` of an `.msix`, its password in
+        /// `NSH_WINDOWS_CERT_PASSWORD`.
         #[arg(long)]
         sign: Option<String>,
+        /// The installer identity of a macOS `.pkg`. Default: the one the
+        /// `.pkg` is signed with.
+        #[arg(long)]
+        installer_sign: Option<String>,
     },
     /// Print the shell line that lets the programs `nsh` builds and runs
     /// on this machine (`nsh run`, and the describing program of `nsh
@@ -87,12 +96,12 @@ fn host_triple() -> &'static str {
 }
 
 /// Embeds into the Linux or Windows package `package`.
-fn embed_desktop(package: &Path, manifest: &Path) -> anyhow::Result<()> {
+fn embed_desktop(package: &Path, manifest: &Path, sign: Option<&str>) -> anyhow::Result<()> {
     let dir = embed::desktop_dir(package);
     let (executable, target) = embed::desktop_executable(&dir)?;
     let frameworks = embed::declared(manifest, &[target.triple()])?;
     let carried = nsh_native_deps::desktop::carried(&frameworks, target)?;
-    let done = embed::embed_desktop(&dir, &executable, target, &carried)?;
+    let done = embed::embed_desktop(&dir, &executable, target, &carried, sign)?;
     if done.libraries.is_empty() {
         println!(
             "{}: the app's crates declare no shared libraries for it; nothing to embed",
@@ -106,13 +115,18 @@ fn embed_desktop(package: &Path, manifest: &Path) -> anyhow::Result<()> {
     if done.rpath_added {
         println!("set the executable's rpath to $ORIGIN");
     }
-    for archive in &done.archives {
-        println!("made {} again", archive.display());
+    report(&done.packages)
+}
+
+/// Prints what was made again, failing when a package could not be.
+fn report(packages: &repack::Report) -> anyhow::Result<()> {
+    for package in &packages.made {
+        println!("made {} again", package.display());
     }
-    for note in &done.notes {
+    for note in &packages.notes {
         println!("note: {note}");
     }
-    Ok(())
+    packages.finish()
 }
 
 /// The shell line of `env` for a Linux or Windows `target`.
@@ -165,13 +179,17 @@ fn run() -> anyhow::Result<()> {
             );
             android::run(args)?;
         }
-        Command::Embed { package, sign } => {
+        Command::Embed {
+            package,
+            sign,
+            installer_sign,
+        } => {
             let manifest = manifest(&cli.manifest_path)?;
             let apple = package
                 .extension()
                 .is_some_and(|e| e == "app" || e == "ipa");
             if !apple {
-                return embed_desktop(package, &manifest);
+                return embed_desktop(package, &manifest, sign.as_deref());
             }
             let ipa = package.extension().is_some_and(|e| e == "ipa");
             let app = if ipa {
@@ -191,27 +209,33 @@ fn run() -> anyhow::Result<()> {
             } else {
                 embed::embed(package, &frameworks, sign.as_deref())?
             };
-            if done.frameworks.is_empty() {
+            for note in &done.notes {
+                println!("note: {note}");
+            }
+            if done.changed_nothing() {
                 println!(
-                    "{}: the app's crates declare no dynamic frameworks for it; nothing to embed",
+                    "{}: the app's crates declare no dynamic frameworks or resources for it; nothing to embed",
                     package.display()
                 );
-            } else {
-                for framework in &done.frameworks {
-                    println!("embedded {}", framework.display());
+                return Ok(());
+            }
+            for path in done.frameworks.iter().chain(&done.resources) {
+                println!("embedded {}", path.display());
+            }
+            if done.rpath_added {
+                println!("added the executable's rpath to the frameworks");
+            }
+            println!(
+                "signed {} {}",
+                package.display(),
+                if done.identity == "-" {
+                    "ad hoc".to_owned()
+                } else {
+                    format!("with {}", done.identity)
                 }
-                if done.rpath_added {
-                    println!("added the executable's rpath to them");
-                }
-                println!(
-                    "signed {} {}",
-                    package.display(),
-                    if done.identity == "-" {
-                        "ad hoc".to_owned()
-                    } else {
-                        format!("with {}", done.identity)
-                    }
-                );
+            );
+            if app.is_some_and(|bundle| bundle.targets[0].1.is_mac()) {
+                report(&repack::macos(package, installer_sign.as_deref())?)?;
             }
         }
         Command::Env { target } => {
