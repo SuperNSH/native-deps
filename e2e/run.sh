@@ -7,7 +7,8 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 root=$PWD
-tool="$root/../target/debug/nsh-native-deps"
+tool="${CARGO_TARGET_DIR:-$root/../target}/debug/nsh-native-deps"
+built="${CARGO_TARGET_DIR:-$root/target}/debug"
 case "$(uname -s)" in
   Linux) os=linux ;;
   MINGW* | MSYS* | CYGWIN*) os=windows; tool="$tool.exe" ;;
@@ -23,7 +24,7 @@ else
   exe=app.exe; name=App; packaged="out/$name/$name.exe"
 fi
 cargo build --quiet -p app
-mkdir -p "out/$name" && cp "target/debug/$exe" "$packaged"
+mkdir -p "out/$name" && cp "$built/$exe" "$packaged"
 if [ $os = linux ]; then tar -czf "out/$name.tar.gz" -C out "$name"; else (cd out && tar -a -c -f "$name.zip" "$name"); fi
 
 # Packaged without the shared library, the app does not start.
@@ -46,9 +47,9 @@ fi
 # Where Cargo built it, `env` lets it find the library.
 if [ $os = linux ]; then
   eval "$("$tool" --manifest-path Cargo.toml env)"
-  out=$("$root/target/debug/$exe")
+  out=$("$built/$exe")
 else
-  out=$(powershell -NoProfile -Command "$("$tool" --manifest-path Cargo.toml env); & '$(cygpath -w "$root/target/debug/$exe")'" | tr -d '\r')
+  out=$(powershell -NoProfile -Command "$("$tool" --manifest-path Cargo.toml env); & '$(cygpath -w "$built/$exe")'" | tr -d '\r')
 fi
 echo "from target: $out"
 [ "$out" = "scanner=42 codec=7" ]

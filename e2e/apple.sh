@@ -59,7 +59,7 @@ case $mode in
     update=$out/App-1.0.0-macos-$arch.tar.gz
     COPYFILE_DISABLE=1 tar -czf "$update" -C "$out" App.app
     productbuild --component "$app" /Applications "$out/App.pkg" >/dev/null
-    cannot_load "$app/Contents/MacOS/app"
+    cannot_load "$target_dir/debug/app"
 
     "$tool" --manifest-path Cargo.toml list
     "$tool" --manifest-path Cargo.toml embed "$app"

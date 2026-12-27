@@ -43,7 +43,8 @@ case $os in
     ./libs.sh
     cd nsh
     eval "$("$tool" --manifest-path Cargo.toml env)"
-    formats=${E2E_FORMATS:-deb rpm appimage flatpak}
+    formats=${E2E_FORMATS-deb rpm appimage flatpak}
+    nsh package . --target linux
     for format in $formats; do nsh package . --target linux --format "$format"; done
     unset LD_LIBRARY_PATH
     dir="$out/$name"
@@ -126,7 +127,9 @@ case $os in
     exe="Contents/MacOS/$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")"
     arch=$(uname -m)
     [ "$arch" != arm64 ] || arch=aarch64
-    cannot_load 'Library not loaded' "$app/$exe"
+    [ ! -e "$app/Contents/Frameworks/Scanner.framework" ] || fail "nsh already packaged the framework"
+    cp "$app/$exe" "$work/bare"
+    cannot_load 'Library not loaded' "$work/bare"
     "$tool" embed "$app"
     codesign --verify --deep --strict "$app"
     resources_are_in "$app/Contents/Resources"
