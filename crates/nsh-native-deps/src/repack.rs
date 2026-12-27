@@ -159,10 +159,22 @@ fn zip_dir(dir: &Path, root: &str, archive: &Path) -> anyhow::Result<()> {
     let options = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated);
     let mut writer = zip::ZipWriter::new(fs::File::create(archive)?);
-    for path in files_under(dir)? {
-        writer.start_file(format!("{root}/{path}"), options)?;
-        let mut file = fs::File::open(dir.join(&path))?;
-        io::copy(&mut file, &mut writer)?;
+    let mut pending = vec![(dir.to_owned(), root.to_owned())];
+    while let Some((dir, prefix)) = pending.pop() {
+        writer.add_directory(format!("{prefix}/"), options)?;
+        let mut entries = fs::read_dir(&dir)
+            .with_context(|| format!("read {}", dir.display()))?
+            .collect::<Result<Vec<_>, _>>()?;
+        entries.sort_by_key(fs::DirEntry::file_name);
+        for entry in entries {
+            let name = format!("{prefix}/{}", entry.file_name().to_string_lossy());
+            if entry.path().is_dir() {
+                pending.push((entry.path(), name));
+            } else {
+                writer.start_file(name, options)?;
+                io::copy(&mut fs::File::open(entry.path())?, &mut writer)?;
+            }
+        }
     }
     writer.finish()?;
     Ok(())

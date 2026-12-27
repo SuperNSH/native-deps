@@ -224,6 +224,31 @@ fn an_msix_gets_the_library_and_keeps_its_manifest_and_logos() {
 }
 
 #[test]
+fn a_zip_holds_the_directories_nsh_writes() {
+    let root = scratch("zip");
+    let dir = root.join("Scanner");
+    fs::create_dir_all(dir.join("nsh/assets")).unwrap();
+    fs::write(dir.join("scanner.dll"), "dll").unwrap();
+    let zip = root.join("Scanner.zip");
+    zip_dir(&dir, "Scanner", &zip).unwrap();
+    let mut archive = zip::ZipArchive::new(fs::File::open(&zip).unwrap()).unwrap();
+    let mut names = Vec::new();
+    for i in 0..archive.len() {
+        names.push(archive.by_index(i).unwrap().name().unwrap().into_owned());
+    }
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "Scanner/",
+            "Scanner/nsh/",
+            "Scanner/nsh/assets/",
+            "Scanner/scanner.dll",
+        ]
+    );
+}
+
+#[test]
 fn a_package_that_cannot_be_made_again_is_removed_and_reported() {
     let root = scratch("fail");
     let stale = root.join("Scanner.deb");

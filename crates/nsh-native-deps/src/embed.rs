@@ -734,6 +734,28 @@ mod tests {
     }
 
     #[test]
+    fn the_executable_of_an_app_with_spaces_in_its_name_is_found() {
+        let root =
+            std::env::temp_dir().join(format!("nsh-native-deps-executable-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("My Scanner-App");
+        std::fs::create_dir_all(dir.join("nsh")).unwrap();
+        std::fs::write(
+            dir.join("nsh/app.json"),
+            r#"{ "name": "My Scanner-App", "id": "com.example.scanner" }"#,
+        )
+        .unwrap();
+        let mut elf = [0u8; 64];
+        elf[..4].copy_from_slice(b"\x7fELF");
+        elf[18] = 62;
+        std::fs::write(dir.join("MyScannerApp"), elf).unwrap();
+        let (executable, target) = desktop_executable(&dir).unwrap();
+        assert_eq!(executable, dir.join("MyScannerApp"));
+        assert_eq!(target.arch, "x86_64");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn mach_o_platforms_name_rust_targets() {
         assert_eq!(
             triple_of(1, "arm64").as_deref(),
