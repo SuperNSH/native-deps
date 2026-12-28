@@ -210,4 +210,4 @@ jobs:
           api-level: ${{ matrix.api }}
           arch: x86_64
           target: google_apis
-          script: e2e/android.sh run "apk/Native Deps.apk"
+          script: e2e/android.sh run "$GITHUB_WORKSPACE/apk/Native Deps.apk"
