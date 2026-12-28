@@ -62,7 +62,7 @@ ios = ["apple/Scanner.xcframework"]
 macos = ["apple/Scanner.xcframework", { path = "apple/Ads.xcframework", wholeArchive = true }]
 
 [build-dependencies]
-nsh-native-deps = { version = "0.2", default-features = false }
+nsh-native-deps = { version = "0.3", default-features = false }
 ```
 
 and link them from `build.rs`:
