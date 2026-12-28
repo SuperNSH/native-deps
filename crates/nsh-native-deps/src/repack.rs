@@ -1233,15 +1233,29 @@ fn flatpak(dir: &Path, app: &App, stem: &str, report: &mut Report) {
         let builder = which("flatpak-builder").context("flatpak-builder is not installed")?;
         let tool = which("flatpak").context("flatpak is not installed")?;
         let repo = work.join("repo");
+        let build = work.join("build");
+        // why: flatpak-builder's cache key for an archive given by path leaves out its content.
         let status = Command::new(builder)
-            .args(["--user", "--install-deps-from=flathub", "--force-clean"])
+            .args([
+                "--user",
+                "--install-deps-from=flathub",
+                "--force-clean",
+                "--disable-cache",
+            ])
             .arg(format!("--repo={}", repo.display()))
-            .arg(work.join("build"))
+            .arg(&build)
             .arg(&manifest)
             .status()
             .context("run flatpak-builder")?;
         if !status.success() {
             bail!("flatpak-builder failed");
+        }
+        let missing = flatpak_lacks(dir, &build, &app.id)?;
+        if !missing.is_empty() {
+            bail!(
+                "flatpak-builder built the app without {}",
+                missing.join(", ")
+            );
         }
         let status = Command::new(tool)
             .arg("build-bundle")
@@ -1255,6 +1269,15 @@ fn flatpak(dir: &Path, app: &App, stem: &str, report: &mut Report) {
         }
         Ok(())
     });
+}
+
+fn flatpak_lacks(dir: &Path, build: &Path, id: &str) -> anyhow::Result<Vec<String>> {
+    let lib = build.join("files/lib").join(id);
+    let mut missing = files_under(dir)?;
+    missing.retain(|path| {
+        (path.ends_with(".so") || path.contains(".so.")) && !lib.join(path).is_file()
+    });
+    Ok(missing)
 }
 
 fn installer(dir: &Path, stem: &str, iscc: Option<PathBuf>, report: &mut Report) {

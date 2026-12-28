@@ -264,6 +264,21 @@ fn a_package_that_cannot_be_made_again_is_removed_and_reported() {
 }
 
 #[test]
+fn a_flatpak_build_without_the_library_is_named() {
+    let root = scratch("flatpak");
+    let dir = package_dir(&root);
+    let build = root.join("flatpak/build");
+    let lib = build.join("files/lib/com.example.scanner");
+    fs::create_dir_all(&lib).unwrap();
+    assert_eq!(
+        flatpak_lacks(&dir, &build, &app().id).unwrap(),
+        ["libscanner.so.1"]
+    );
+    fs::write(lib.join("libscanner.so.1"), "so").unwrap();
+    assert!(flatpak_lacks(&dir, &build, &app().id).unwrap().is_empty());
+}
+
+#[test]
 fn the_pkgs_installer_identity_is_read_from_pkgutil() {
     let signed = "Package \"App.pkg\":\n   Status: signed\n   Certificate Chain:\n    1. Developer ID Installer: Someone (ABCDE12345)\n       Expires: 2030\n    2. Developer ID Certification Authority\n";
     assert_eq!(
