@@ -7,7 +7,9 @@ use std::{
 };
 
 use anyhow::{Context as _, bail};
-use nsh_native_deps::{Framework, Platform, Target, Value};
+use nsh_native_deps::{Framework, Library, Platform, Target, Value};
+
+use crate::{repack, resources};
 
 /// Runs `program` with `args`, failing with its error output.
 pub fn run(program: &str, args: &[&std::ffi::OsStr]) -> anyhow::Result<String> {
@@ -193,6 +195,14 @@ impl Bundle {
         })
     }
 
+    pub fn resources_dir(&self) -> PathBuf {
+        if self.targets[0].1.is_mac() {
+            self.app.join("Contents/Resources")
+        } else {
+            self.app.clone()
+        }
+    }
+
     /// Where it keeps its frameworks, and the rpath its executable finds
     /// them by.
     pub fn frameworks_dir(&self) -> (PathBuf, &'static str) {
@@ -304,14 +314,101 @@ pub fn dynamic_bundles(frameworks: &[Framework], bundle: &Bundle) -> anyhow::Res
 #[derive(Debug, Default)]
 pub struct Embedded {
     pub frameworks: Vec<PathBuf>,
+    /// The resources and privacy manifest of static frameworks, in the app.
+    pub resources: Vec<PathBuf>,
     pub rpath_added: bool,
     pub identity: String,
+    pub notes: Vec<String>,
+}
+
+impl Embedded {
+    pub fn changed_nothing(&self) -> bool {
+        self.frameworks.is_empty() && self.resources.is_empty()
+    }
+}
+
+/// The static framework bundles of `frameworks` for the bundle's targets.
+pub fn static_bundles(frameworks: &[Framework], bundle: &Bundle) -> anyhow::Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    for framework in frameworks {
+        for (_, target) in &bundle.targets {
+            if let Library::Framework {
+                bundle,
+                dynamic: false,
+                ..
+            } = framework.library(*target)?
+                && !found.contains(&bundle)
+            {
+                found.push(bundle);
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// Copies a file or directory without its extended attributes.
+fn ditto(source: &Path, dest: &Path) -> anyhow::Result<()> {
+    run(
+        "ditto",
+        &[
+            "--norsrc".as_ref(),
+            "--noextattr".as_ref(),
+            "--noqtn".as_ref(),
+            source.as_os_str(),
+            dest.as_os_str(),
+        ],
+    )?;
+    let _ = run(
+        "xattr",
+        &[
+            "-dr".as_ref(),
+            "com.apple.quarantine".as_ref(),
+            dest.as_os_str(),
+        ],
+    );
+    Ok(())
+}
+
+/// Puts the resources and privacy manifests of the static frameworks into
+/// the app, which the linker leaves behind.
+fn embed_resources(
+    bundle: &Bundle,
+    statics: &[PathBuf],
+    done: &mut Embedded,
+) -> anyhow::Result<()> {
+    let dir = bundle.resources_dir();
+    let mut manifests = Vec::new();
+    for framework in statics {
+        for (name, source) in resources::of_framework(framework)? {
+            let dest = dir.join(name);
+            std::fs::create_dir_all(&dir)?;
+            resources::place(&source, &dest, &mut ditto)?;
+            if !done.resources.contains(&dest) {
+                done.resources.push(dest);
+            }
+        }
+        manifests.extend(resources::privacy_manifest(framework));
+        if let Some(catalog) = resources::asset_catalog(framework) {
+            done.notes.push(format!(
+                "{}: a compiled asset catalog cannot be merged into the app's, so it is left out",
+                catalog.display()
+            ));
+        }
+    }
+    if !manifests.is_empty() {
+        std::fs::create_dir_all(&dir)?;
+        let dest = dir.join(resources::PRIVACY_MANIFEST);
+        resources::merge_privacy_files(&manifests, &dest)?;
+        done.resources.push(dest);
+    }
+    Ok(())
 }
 
 /// Copies the dynamic frameworks of `frameworks` into the app bundle `app`,
-/// gives its executable the rpath to them, and signs them and the app with
-/// `asked` (`--sign`), or the identity the app is signed with, keeping the
-/// app's entitlements and identifier.
+/// and the resources of its static ones, gives its executable the rpath to
+/// the frameworks, and signs them and the app with `asked` (`--sign`), or
+/// the identity the app is signed with, keeping the app's entitlements and
+/// identifier.
 pub fn embed(
     app: &Path,
     frameworks: &[Framework],
@@ -319,13 +416,15 @@ pub fn embed(
 ) -> anyhow::Result<Embedded> {
     let bundle = Bundle::read(app)?;
     let bundles = dynamic_bundles(frameworks, &bundle)?;
+    let statics = static_bundles(frameworks, &bundle)?;
     let mut done = Embedded::default();
-    if bundles.is_empty() {
+    embed_resources(&bundle, &statics, &mut done)?;
+    if bundles.is_empty() && done.resources.is_empty() {
         return Ok(done);
     }
     let (dir, rpath) = bundle.frameworks_dir();
-    std::fs::create_dir_all(&dir)?;
     for source in &bundles {
+        std::fs::create_dir_all(&dir)?;
         let dest = dir.join(source.file_name().context("a framework has a name")?);
         if dest.exists() {
             std::fs::remove_dir_all(&dest)?;
@@ -333,43 +432,32 @@ pub fn embed(
         // `ditto` keeps a framework's symbolic links (macOS ones are
         // versioned) and leaves out extended attributes (a downloaded SDK's
         // quarantine), which `codesign` refuses.
-        run(
-            "ditto",
-            &[
-                "--norsrc".as_ref(),
-                "--noextattr".as_ref(),
-                "--noqtn".as_ref(),
-                source.as_os_str(),
-                dest.as_os_str(),
-            ],
-        )?;
-        // `ditto --noqtn` keeps the quarantine on some macOS versions; the
-        // SDK's download is not the app's.
-        let _ = run(
-            "xattr",
-            &[
-                "-dr".as_ref(),
-                "com.apple.quarantine".as_ref(),
-                dest.as_os_str(),
-            ],
-        );
+        ditto(source, &dest)?;
         done.frameworks.push(dest);
     }
-    let loads = run("otool", &["-l".as_ref(), bundle.executable.as_os_str()])?;
-    if !has_rpath(&loads, rpath) {
-        run(
-            "install_name_tool",
-            &[
-                "-add_rpath".as_ref(),
-                rpath.as_ref(),
-                bundle.executable.as_os_str(),
-            ],
-        )?;
-        done.rpath_added = true;
+    if !done.frameworks.is_empty() {
+        let loads = run("otool", &["-l".as_ref(), bundle.executable.as_os_str()])?;
+        if !has_rpath(&loads, rpath) {
+            run(
+                "install_name_tool",
+                &[
+                    "-add_rpath".as_ref(),
+                    rpath.as_ref(),
+                    bundle.executable.as_os_str(),
+                ],
+            )?;
+            done.rpath_added = true;
+        }
     }
     let signature = run("codesign", &["-dvv".as_ref(), bundle.app.as_os_str()]).unwrap_or_default();
     done.identity = identity(asked, &signature);
     let ad_hoc = done.identity == "-";
+    let mac = bundle.targets[0].1.is_mac();
+    let timestamp: &[&str] = match (ad_hoc, mac) {
+        (true, _) => &["--timestamp=none"],
+        (false, true) => &["--timestamp"],
+        (false, false) => &[],
+    };
     // The app's signature seals its frameworks': they are signed first.
     for framework in &done.frameworks {
         let mut args: Vec<&std::ffi::OsStr> = vec![
@@ -377,8 +465,9 @@ pub fn embed(
             "--sign".as_ref(),
             done.identity.as_ref(),
         ];
-        if ad_hoc {
-            args.push("--timestamp=none".as_ref());
+        args.extend(timestamp.iter().map(std::ffi::OsStr::new));
+        if mac && !ad_hoc {
+            args.extend::<[&std::ffi::OsStr; 2]>(["--options".as_ref(), "runtime".as_ref()]);
         }
         args.push(framework.as_os_str());
         run("codesign", &args)?;
@@ -389,11 +478,18 @@ pub fn embed(
         done.identity.as_ref(),
         "--preserve-metadata=identifier,entitlements,flags,runtime".as_ref(),
     ];
-    if ad_hoc {
-        args.push("--timestamp=none".as_ref());
-    }
+    args.extend(timestamp.iter().map(std::ffi::OsStr::new));
     args.push(bundle.app.as_os_str());
     run("codesign", &args)?;
+    run(
+        "codesign",
+        &[
+            "--verify".as_ref(),
+            "--deep".as_ref(),
+            "--strict".as_ref(),
+            bundle.app.as_os_str(),
+        ],
+    )?;
     Ok(done)
 }
 
@@ -464,15 +560,22 @@ pub fn embed_ipa(
 pub struct EmbeddedDesktop {
     pub libraries: Vec<PathBuf>,
     pub rpath_added: bool,
-    pub archives: Vec<PathBuf>,
-    pub notes: Vec<String>,
+    pub packages: repack::Report,
 }
 
 /// The package directory a Linux or Windows `package` names: the
-/// directory itself, or the one its `.zip` / `.tar.gz` was made of.
+/// directory itself, or the one a package named after it was made of.
 pub fn desktop_dir(package: &Path) -> PathBuf {
     let text = package.to_string_lossy();
-    for suffix in [".tar.gz", ".zip"] {
+    for suffix in [
+        ".tar.gz",
+        ".zip",
+        ".msix",
+        ".flatpak",
+        "-setup.exe",
+        "-x86_64.AppImage",
+        "-aarch64.AppImage",
+    ] {
         if let Some(stem) = text.strip_suffix(suffix) {
             return PathBuf::from(stem);
         }
@@ -490,7 +593,9 @@ pub fn desktop_executable(
         .with_context(|| format!("{} names no package", dir.display()))?
         .to_string_lossy()
         .into_owned();
-    for candidate in [dir.join(format!("{name}.exe")), dir.join(&name)] {
+    let mut candidates = vec![dir.join(format!("{name}.exe")), dir.join(&name)];
+    candidates.extend(repack::App::read(dir).map(|app| dir.join(app.executable_name())));
+    for candidate in candidates {
         if !candidate.is_file() {
             continue;
         }
@@ -516,14 +621,14 @@ pub fn desktop_executable(
 
 /// Copies the shared libraries `carried` next to the executable of the
 /// Linux or Windows package directory `dir`, gives a Linux executable the
-/// rpath `$ORIGIN` to them, and makes again the archives `nsh package`
-/// made of the directory (`<Name>.tar.gz`, `<Name>.zip`, and the installer
-/// from `<Name>.iss` when Inno Setup is there).
+/// rpath `$ORIGIN` to them, and makes again every package made of the
+/// directory. `sign` is the certificate of an MSIX package.
 pub fn embed_desktop(
     dir: &Path,
     executable: &Path,
     target: nsh_native_deps::desktop::DesktopTarget,
     carried: &[PathBuf],
+    sign: Option<&str>,
 ) -> anyhow::Result<EmbeddedDesktop> {
     use nsh_native_deps::desktop::Os;
     let mut done = EmbeddedDesktop::default();
@@ -557,78 +662,35 @@ pub fn embed_desktop(
         done.libraries.push(dest);
     }
     if target.os == Os::Linux {
-        let rpath = run(
-            "patchelf",
-            &["--print-rpath".as_ref(), executable.as_os_str()],
-        )
-        .context("nsh-native-deps needs patchelf for Linux packages (apt install patchelf)")?;
-        if !rpath.split(':').any(|p| p.trim() == "$ORIGIN") {
-            let current = rpath.trim();
-            let new = if current.is_empty() {
-                "$ORIGIN".to_owned()
-            } else {
-                format!("$ORIGIN:{current}")
-            };
-            run(
-                "patchelf",
-                &["--set-rpath".as_ref(), new.as_ref(), executable.as_os_str()],
-            )?;
-            done.rpath_added = true;
-        }
-    }
-    let parent = dir.parent().unwrap_or(Path::new("."));
-    let name = dir.file_name().context("a package has a name")?;
-    let name_text = name.to_string_lossy().into_owned();
-    let tar = parent.join(format!("{name_text}.tar.gz"));
-    if target.os == Os::Linux && tar.is_file() {
-        std::fs::remove_file(&tar)?;
-        run(
-            "tar",
-            &[
-                "-czf".as_ref(),
-                tar.as_os_str(),
-                "-C".as_ref(),
-                parent.as_os_str(),
-                name,
-            ],
-        )?;
-        done.archives.push(tar);
-    }
-    let zip = parent.join(format!("{name_text}.zip"));
-    if target.os == Os::Windows && zip.is_file() {
-        std::fs::remove_file(&zip)?;
-        // Windows' own `tar` writes a zip for `-a` and a `.zip` name.
-        run(
-            "tar",
-            &[
-                "-a".as_ref(),
-                "-c".as_ref(),
-                "-f".as_ref(),
-                zip.as_os_str(),
-                "-C".as_ref(),
-                parent.as_os_str(),
-                name,
-            ],
-        )?;
-        done.archives.push(zip);
-    }
-    let script = parent.join(format!("{name_text}.iss"));
-    if target.os == Os::Windows && script.is_file() {
-        match find_iscc() {
-            Some(iscc) => {
-                let iscc = iscc.to_string_lossy().into_owned();
-                run(&iscc, &["/Qp".as_ref(), script.as_os_str()])?;
-                done.archives
-                    .push(parent.join(format!("{name_text}-setup.exe")));
+        done.rpath_added = add_origin(executable)
+            .context("nsh-native-deps needs patchelf for Linux packages (apt install patchelf)")?;
+        if done.libraries.len() > 1 {
+            for library in &done.libraries {
+                add_origin(library)?;
             }
-            None => done.notes.push(format!(
-                "{} installs the directory: compile it again with Inno Setup's ISCC.exe for an \
-                 installer with the libraries",
-                script.display()
-            )),
         }
     }
+    done.packages = repack::desktop(dir, target, sign, find_iscc())?;
     Ok(done)
+}
+
+/// Makes the ELF file `file` look for libraries beside itself.
+fn add_origin(file: &Path) -> anyhow::Result<bool> {
+    let rpath = run("patchelf", &["--print-rpath".as_ref(), file.as_os_str()])?;
+    let current = rpath.trim();
+    if current.split(':').any(|p| p == "$ORIGIN") {
+        return Ok(false);
+    }
+    let new = if current.is_empty() {
+        "$ORIGIN".to_owned()
+    } else {
+        format!("$ORIGIN:{current}")
+    };
+    run(
+        "patchelf",
+        &["--set-rpath".as_ref(), new.as_ref(), file.as_os_str()],
+    )?;
+    Ok(true)
 }
 
 /// Inno Setup's `ISCC.exe`: on `PATH`, else where its installer puts it.
@@ -669,6 +731,28 @@ mod tests {
             desktop_dir(Path::new("out/Scanner")),
             Path::new("out/Scanner")
         );
+    }
+
+    #[test]
+    fn the_executable_of_an_app_with_spaces_in_its_name_is_found() {
+        let root =
+            std::env::temp_dir().join(format!("nsh-native-deps-executable-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("My Scanner-App");
+        std::fs::create_dir_all(dir.join("nsh")).unwrap();
+        std::fs::write(
+            dir.join("nsh/app.json"),
+            r#"{ "name": "My Scanner-App", "id": "com.example.scanner" }"#,
+        )
+        .unwrap();
+        let mut elf = [0u8; 64];
+        elf[..4].copy_from_slice(b"\x7fELF");
+        elf[18] = 62;
+        std::fs::write(dir.join("MyScannerApp"), elf).unwrap();
+        let (executable, target) = desktop_executable(&dir).unwrap();
+        assert_eq!(executable, dir.join("MyScannerApp"));
+        assert_eq!(target.arch, "x86_64");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

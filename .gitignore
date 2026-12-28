@@ -2,3 +2,9 @@
 /e2e/target
 /e2e/out
 /e2e/sdk/vendor
+/e2e/Cargo.lock
+/e2e/nsh/Cargo.lock
+/e2e/nsh/target
+/e2e/nsh/.nsh
+/e2e/nsh/nsh.lock
+/e2e/nsh/.flatpak-builder

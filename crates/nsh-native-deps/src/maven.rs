@@ -36,6 +36,7 @@ use std::{
     fmt, fs,
     io::Read as _,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use anyhow::{Context as _, bail};
@@ -80,6 +81,48 @@ impl Module {
     }
 }
 
+const FORBIDDEN: &str = "\\/:\"<>|?*";
+
+fn check_segment(what: &str, text: &str) -> anyhow::Result<()> {
+    if text.is_empty()
+        || text == "."
+        || text == ".."
+        || text
+            .chars()
+            .any(|c| c.is_control() || FORBIDDEN.contains(c))
+    {
+        bail!("`{text}` is not a Maven {what}");
+    }
+    Ok(())
+}
+
+fn check_module(module: &Module) -> anyhow::Result<()> {
+    let group = module.group.split('.').all(|part| {
+        !part.is_empty()
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    });
+    if !group {
+        bail!("`{}` is not a Maven group", module.group);
+    }
+    check_segment("artifact", &module.artifact)
+}
+
+fn check_recorded(path: &str) -> anyhow::Result<()> {
+    let inside = path
+        .strip_prefix(VENDOR_DIR)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .is_some_and(|rest| {
+            rest.split('/')
+                .all(|part| check_segment("file name", part).is_ok())
+        });
+    if !inside {
+        bail!("{VENDOR_DIR}/maven.json lists `{path}`, which is not a file in {VENDOR_DIR}/");
+    }
+    Ok(())
+}
+
 /// A library the app asks for: `group:artifact:version`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Coordinate {
@@ -105,8 +148,11 @@ impl std::str::FromStr for Coordinate {
         };
         match parts.as_slice() {
             [group, artifact, version] if ok(group) && ok(artifact) && ok(version) => {
+                let module = Module::new(group, artifact);
+                check_module(&module)?;
+                check_segment("version", version)?;
                 Ok(Coordinate {
-                    module: Module::new(group, artifact),
+                    module,
                     version: (*version).to_owned(),
                 })
             }
@@ -122,6 +168,10 @@ pub trait Source {
     /// Where `path` is, for messages.
     fn describe(&self, path: &str) -> String;
 }
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
+const BODY_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Repositories by URL, `https://` or `file://`, searched in order.
 pub struct Repositories {
@@ -155,6 +205,11 @@ impl Repositories {
         }
         let agent = self.agent.get_or_insert_with(|| {
             ureq::Agent::config_builder()
+                .timeout_resolve(Some(CONNECT_TIMEOUT))
+                .timeout_connect(Some(CONNECT_TIMEOUT))
+                .timeout_send_request(Some(RESPONSE_TIMEOUT))
+                .timeout_recv_response(Some(RESPONSE_TIMEOUT))
+                .timeout_recv_body(Some(BODY_TIMEOUT))
                 .http_status_as_error(false)
                 .user_agent(concat!("nsh/", env!("CARGO_PKG_VERSION")))
                 .build()
@@ -458,6 +513,40 @@ struct Dependency {
     /// Asked for as a platform (`org.gradle.category` `platform`): a BOM
     /// whose `dependencyManagement` constrains the graph.
     platform: bool,
+    classified: Option<Classified>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Classified {
+    classifier: String,
+    extension: String,
+}
+
+impl Classified {
+    fn of(kind: Option<&str>, classifier: Option<String>) -> Option<Classified> {
+        let extension = if kind == Some("aar") { "aar" } else { "jar" };
+        let classifier = classifier
+            .filter(|c| !c.is_empty())
+            .or_else(|| (kind == Some("test-jar")).then(|| "tests".to_owned()))?;
+        Some(Classified {
+            classifier,
+            extension: extension.to_owned(),
+        })
+    }
+
+    fn artifact(&self, module: &Module, version: &str) -> anyhow::Result<Artifact> {
+        check_segment("classifier", &self.classifier)?;
+        check_segment("extension", &self.extension)?;
+        let name = format!(
+            "{}-{version}-{}.{}",
+            module.artifact, self.classifier, self.extension
+        );
+        Ok(Artifact {
+            path: format!("{}/{version}/{name}", module.dir()),
+            name,
+            sha256: None,
+        })
+    }
 }
 
 /// A file of a module version, with the checksum its metadata gives.
@@ -480,6 +569,7 @@ struct Component {
     /// `dependencyManagement`.
     platform_constraints: Vec<(Module, Requirement)>,
     files: Vec<Artifact>,
+    no_file: Option<String>,
 }
 
 /// An effective POM: what a module's POM and its parents say.
@@ -530,6 +620,8 @@ impl<'a> Reader<'a> {
         if depth > 16 {
             bail!("{module}:{version}: POM parents nest too deep");
         }
+        check_module(module)?;
+        check_segment("version", version)?;
         let path = format!(
             "{}/{version}/{}-{version}.pom",
             module.dir(),
@@ -621,6 +713,7 @@ impl<'a> Reader<'a> {
         if let Some(v) = self.listings.get(module) {
             return Ok(v.clone());
         }
+        check_module(module)?;
         let path = format!("{}/maven-metadata.xml", module.dir());
         let xml = Xml::parse(&self.file(&path)?)?;
         let versions: Vec<String> = xml
@@ -745,6 +838,7 @@ impl<'a> Reader<'a> {
                 module: target,
                 exclusions,
                 platform: false,
+                classified: Classified::of(field("type").as_deref(), field("classifier")),
             });
         }
         let packaging = interpolate(&pom.packaging, &pom.properties);
@@ -773,10 +867,13 @@ impl<'a> Reader<'a> {
                     break;
                 }
             }
-            component.files.push(
-                found
-                    .with_context(|| format!("its {first} file is in none of the repositories"))?,
-            );
+            match found {
+                Some(file) => component.files.push(file),
+                None => {
+                    component.no_file =
+                        Some(format!("its {first} file is in none of the repositories"));
+                }
+            }
         }
         Ok(component)
     }
@@ -863,6 +960,7 @@ fn from_module_metadata(module: &Module, version: &str, json: &Value) -> anyhow:
             requirement: Some(Requirement::Version(version.to_owned())),
             exclusions: Vec::new(),
             platform: false,
+            classified: None,
         });
         return Ok(component);
     }
@@ -896,11 +994,16 @@ fn from_module_metadata(module: &Module, version: &str, json: &Value) -> anyhow:
             d["attributes"]["org.gradle.category"].as_str(),
             Some("platform" | "enforced-platform")
         );
+        let selector = &d["thirdPartyCompatibility"]["artifactSelector"];
         component.dependencies.push(Dependency {
             module: target,
             requirement,
             exclusions,
             platform,
+            classified: Classified::of(
+                selector["type"].as_str(),
+                selector["classifier"].as_str().map(str::to_owned),
+            ),
         });
     }
     for c in best["dependencyConstraints"]
@@ -922,8 +1025,12 @@ fn from_module_metadata(module: &Module, version: &str, json: &Value) -> anyhow:
         for f in best["files"].as_array().into_iter().flatten() {
             let name = f["name"].as_str().context("a file without name")?;
             let url = f["url"].as_str().unwrap_or(name);
-            if url.contains("..") || url.starts_with('/') {
-                bail!("file `{url}` is outside its version's directory");
+            check_segment("file name", name)?;
+            if url
+                .split('/')
+                .any(|part| check_segment("file name", part).is_err())
+            {
+                bail!("file `{url}` is outside its version's directory: not a Maven file name");
             }
             component.files.push(Artifact {
                 path: format!("{}/{version}/{url}", module.dir()),
@@ -952,7 +1059,12 @@ pub fn resolve(source: &mut dyn Source, roots: &[Coordinate]) -> anyhow::Result<
         if pass == 64 {
             bail!("the versions do not settle: the libraries ask for each other in a loop");
         }
-        let (order, asked, failures) = walk(&mut reader, roots, &chosen)?;
+        let Walk {
+            order,
+            asked,
+            failures,
+            mut wanted,
+        } = walk(&mut reader, roots, &chosen)?;
         if asked == chosen {
             // What could not be read counts only for the versions chosen:
             // an evicted one's metadata may be gone from a repository.
@@ -963,10 +1075,27 @@ pub fn resolve(source: &mut dyn Source, roots: &[Coordinate]) -> anyhow::Result<
             for module in order {
                 let version = chosen[&module].clone();
                 let component = reader.component(&module, &version)?;
+                let mut files = Vec::new();
+                for classified in wanted.remove(&module).unwrap_or_default() {
+                    let found = match classified {
+                        Some(classified) => vec![classified.artifact(&module, &version)?],
+                        None => {
+                            if let Some(why) = &component.no_file {
+                                bail!("{module}:{version}: its POM: {why}");
+                            }
+                            component.files.clone()
+                        }
+                    };
+                    for file in found {
+                        if !files.iter().any(|f: &Artifact| f.path == file.path) {
+                            files.push(file);
+                        }
+                    }
+                }
                 out.push(Resolved {
                     module,
                     version,
-                    files: component.files,
+                    files,
                 });
             }
             return Ok(out);
@@ -977,9 +1106,15 @@ pub fn resolve(source: &mut dyn Source, roots: &[Coordinate]) -> anyhow::Result<
 }
 
 /// What [`walk`] finds: the modules in the order reached, the version each
-/// is asked for at most, and the module versions whose metadata could not
-/// be read (not expanded).
-type Walk = (Vec<Module>, BTreeMap<Module, String>, Vec<anyhow::Error>);
+/// is asked for at most, the module versions whose metadata could not
+/// be read (not expanded), and the files asked of each module (`None`: its
+/// own).
+struct Walk {
+    order: Vec<Module>,
+    asked: BTreeMap<Module, String>,
+    failures: Vec<anyhow::Error>,
+    wanted: HashMap<Module, BTreeSet<Option<Classified>>>,
+}
 
 /// One walk of the graph with `chosen` versions (a module not chosen yet
 /// takes what the first edge reaching it asks for), constraints counted.
@@ -1003,7 +1138,9 @@ fn walk(
     // excludes.
     let mut reached: HashMap<Module, BTreeSet<Exclusion>> = HashMap::new();
     let mut queue: VecDeque<(Module, BTreeSet<Exclusion>)> = VecDeque::new();
+    let mut wanted: HashMap<Module, BTreeSet<Option<Classified>>> = HashMap::new();
     for root in roots {
+        wanted.entry(root.module.clone()).or_default().insert(None);
         let version = reader.pick(&root.module, &Requirement::parse(&root.version)?)?;
         ask(&mut asked, &root.module, version);
         queue.push_back((root.module.clone(), BTreeSet::new()));
@@ -1089,6 +1226,10 @@ fn walk(
             }
             via.entry(d.module.clone())
                 .or_insert_with(|| format!("{module}:{version}"));
+            wanted
+                .entry(d.module.clone())
+                .or_default()
+                .insert(d.classified.clone());
             let mut below = now.clone();
             below.extend(d.exclusions.iter().cloned());
             queue.push_back((d.module.clone(), below));
@@ -1100,7 +1241,12 @@ fn walk(
             ask(&mut asked, &module, version);
         }
     }
-    Ok((order, asked, failures))
+    Ok(Walk {
+        order,
+        asked,
+        failures,
+        wanted,
+    })
 }
 
 /// What `android/maven/maven.json` records: the libraries asked for, and
@@ -1296,25 +1442,98 @@ pub fn repositories_of(record: &Record) -> Vec<String> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Changes {
+    #[default]
+    Refuse,
+    Accept,
+}
+
+fn check_against(old: &Record, wanted: &[String], files: &[RecordedFile]) -> anyhow::Result<()> {
+    let mut wrong = Vec::new();
+    let same_libraries =
+        old.libraries.iter().collect::<BTreeSet<_>>() == wanted.iter().collect::<BTreeSet<_>>();
+    for file in files {
+        let recorded = old
+            .resolved
+            .iter()
+            .find(|o| o.path == file.path && o.library == file.library);
+        match recorded {
+            Some(o) if !o.sha256.eq_ignore_ascii_case(&file.sha256) => wrong.push(format!(
+                "{} ({}): its SHA-256 is {}, maven.json records {}",
+                file.path, file.library, file.sha256, o.sha256
+            )),
+            None if same_libraries && !old.resolved.is_empty() => wrong.push(format!(
+                "{} ({}): maven.json does not record it",
+                file.path, file.library
+            )),
+            _ => {}
+        }
+    }
+    if same_libraries {
+        for o in &old.resolved {
+            if !files
+                .iter()
+                .any(|f| f.path == o.path && f.library == o.library)
+            {
+                wrong.push(format!(
+                    "{} ({}): maven.json records it, the repositories no longer give it",
+                    o.path, o.library
+                ));
+            }
+        }
+    }
+    if !wrong.is_empty() {
+        bail!(
+            "what the repositories give is not what {VENDOR_DIR}/maven.json records:\n  {}\n\
+             nothing was changed; if you expect this, run again with --accept-changes",
+            wrong.join("\n  ")
+        );
+    }
+    Ok(())
+}
+
 /// Resolves `wanted` from `source` and makes `target` take the result: the
 /// files in `android/maven/` (the previous run's removed),
 /// `android/maven/maven.json`, and the target's library list, where they
-/// follow its other entries. A failure leaves the target as it was.
+/// follow its other entries. A failure leaves the target as it was. A file
+/// that differs from the SHA-256 `maven.json` records is a failure.
 pub fn vendor(
     target: &Target,
     source: &mut dyn Source,
     wanted: &[Coordinate],
     repositories: Vec<String>,
 ) -> anyhow::Result<Summary> {
+    vendor_with(target, source, wanted, repositories, Changes::Refuse)
+}
+
+/// [`vendor`], saying what to do when the repositories give other files
+/// than `maven.json` records.
+pub fn vendor_with(
+    target: &Target,
+    source: &mut dyn Source,
+    wanted: &[Coordinate],
+    repositories: Vec<String>,
+    changes: Changes,
+) -> anyhow::Result<Summary> {
+    let old = target.record()?;
+    for file in &old.resolved {
+        check_recorded(&file.path)?;
+    }
     let resolved = resolve(source, wanted)?;
     let root = target.dir();
     let dir = root.join(VENDOR_DIR);
-    let old = target.record().unwrap_or_default();
+    let libraries: Vec<String> = wanted.iter().map(ToString::to_string).collect();
     // Into a fresh directory first, so a failed download changes nothing.
     let staging = root.join(".nsh-native-deps-staging");
     let _ = fs::remove_dir_all(&staging);
     let mut warnings = Vec::new();
-    let files = match download(source, &resolved, &staging, &mut warnings) {
+    let files = match download(source, &resolved, &staging, &mut warnings).and_then(|files| {
+        if changes == Changes::Refuse {
+            check_against(&old, &libraries, &files)?;
+        }
+        Ok(files)
+    }) {
         Ok(files) => files,
         Err(e) => {
             let _ = fs::remove_dir_all(&staging);
@@ -1337,7 +1556,7 @@ pub fn vendor(
     let _ = fs::remove_dir_all(&staging);
     remove_empty_dirs(&dir);
     let record = Record {
-        libraries: wanted.iter().map(ToString::to_string).collect(),
+        libraries,
         repositories,
         resolved: files,
     };

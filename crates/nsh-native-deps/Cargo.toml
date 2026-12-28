@@ -14,7 +14,7 @@ categories = ["command-line-utilities", "development-tools::build-utils"]
 # The `nsh-native-deps` command. A build script depends on the library alone:
 # `nsh-native-deps = { version = "0.2", default-features = false }`.
 default = ["cli"]
-cli = ["maven", "dep:clap"]
+cli = ["maven", "dep:base64", "dep:clap", "dep:flate2", "dep:md-5", "dep:tar", "dep:zip"]
 # The Android resolver (`nsh_native_deps::maven`), which the command uses.
 maven = ["dep:quick-xml", "dep:serde", "dep:serde_json", "dep:sha1", "dep:sha2", "dep:toml_edit", "dep:ureq"]
 
@@ -27,6 +27,11 @@ required-features = ["cli"]
 anyhow = "1"
 plist = "1.7"
 toml = "0.8"
+base64 = { version = "0.22", optional = true }
+flate2 = { version = "1.1", optional = true }
+md-5 = { version = "0.11", optional = true }
+tar = { version = "0.4.47", optional = true }
+zip = { version = "9", default-features = false, features = ["deflate-flate2"], optional = true }
 clap = { version = "4.5", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
 quick-xml = { version = "0.42", optional = true }

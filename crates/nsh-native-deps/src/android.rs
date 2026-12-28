@@ -23,6 +23,10 @@ pub struct Args {
     /// `android/maven/maven.json` for later runs.
     #[arg(long, global = true, value_name = "URL")]
     repository: Vec<String>,
+    /// Take what the repositories give now, even where it is not what
+    /// `android/maven/maven.json` records.
+    #[arg(long, global = true)]
+    accept_changes: bool,
 }
 
 #[derive(Subcommand)]
@@ -82,7 +86,12 @@ pub fn run(args: &Args) -> anyhow::Result<()> {
         record.repositories = args.repository.clone();
     }
     let mut source = Repositories::new(&maven::repositories_of(&record))?;
-    let summary = maven::vendor(&target, &mut source, &wanted, record.repositories)?;
+    let changes = if args.accept_changes {
+        maven::Changes::Accept
+    } else {
+        maven::Changes::Refuse
+    };
+    let summary = maven::vendor_with(&target, &mut source, &wanted, record.repositories, changes)?;
     for warning in &summary.warnings {
         eprintln!("warning: {warning}");
     }

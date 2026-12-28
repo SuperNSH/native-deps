@@ -1,0 +1,11 @@
+{
+  "name": "Native Deps",
+  "id": "dev.supernsh.nativedeps",
+  "version": "1.2.0",
+  "build": 1,
+  "rust": ".",
+  "root": "App",
+  "icon": "icon.svg",
+  "windows": { "publisher": "CN=NativeDepsE2E" },
+  "updater": { "github": "SuperNSH/native-deps" }
+}
