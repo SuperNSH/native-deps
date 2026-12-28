@@ -120,31 +120,25 @@ jobs:
           echo "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  $tool" | sha256sum -c
           chmod +x "$tool"
           echo "NSH_APPIMAGETOOL=$tool" >> "$GITHUB_ENV"
-      # why: the runner's AppArmor refuses the user namespaces flatpak-builder needs, so it runs as root.
-      # why: as root, flatpak refuses --user when SUDO_COMMAND names a program ending in "flatpak".
-      # why: bwrap on the runner also got "Permission denied" from a rofiles-fuse mount, and nsh passes flatpak-builder no option against it.
-      - name: Run Flatpak as root
+      # why: Ubuntu's AppArmor refuses the user namespaces that Flatpak's bwrap needs as an ordinary user.
+      # why: nsh gives flatpak-builder no option to build without a rofiles-fuse mount, so a wrapper adds it.
+      - name: Let Flatpak run as the runner user
         run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          runtime="/run/user/$(id -u)"
+          sudo install -d -m 700 -o "$(id -u)" -g "$(id -g)" "$runtime"
+          echo "XDG_RUNTIME_DIR=$runtime" >> "$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/bin"
-          for tool in flatpak "flatpak-builder --disable-rofiles-fuse"; do
-            wrapper="$RUNNER_TEMP/bin/${tool%% *}"
-            printf '#!/bin/sh\nexec sudo -H env -u SUDO_COMMAND /usr/bin/%s "$@"\n' "$tool" > "$wrapper"
-            chmod +x "$wrapper"
-          done
+          printf '#!/bin/sh\nexec /usr/bin/flatpak-builder --disable-rofiles-fuse "$@"\n' > "$RUNNER_TEMP/bin/flatpak-builder"
+          chmod +x "$RUNNER_TEMP/bin/flatpak-builder"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-          sudo -H env -u SUDO_COMMAND /usr/bin/flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
       - name: Install NSH
         run: |
           curl -fsSL https://nsh.dev/install.sh | sh
           echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      # why: flatpak-builder's bwrap, run as root, gets "Permission denied" below /home/runner, which only its owner may enter.
-      - name: Copy the checkout out of /home/runner
-        run: |
-          sudo install -d -o "$(id -u)" -g "$(id -g)" /opt/native-deps
-          cp -a . /opt/native-deps
       - run: xvfb-run -a dbus-run-session -- e2e/package.sh linux
-        working-directory: /opt/native-deps
 
   packages-windows:
     name: nsh packages (Windows)

@@ -78,7 +78,7 @@ case $os in
           ;;
         flatpak)
           flatpak install --user -y --bundle "$out/$name.flatpak"
-          sudo find /root/.local/share/flatpak/app/$id -name libscanner.so.1 | grep -q . || fail "the Flatpak lacks the library"
+          find "${XDG_DATA_HOME:-$HOME/.local/share}/flatpak/app/$id" -name libscanner.so.1 | grep -q . || fail "the Flatpak lacks the library"
           flatpak uninstall --user -y $id
           ;;
       esac
