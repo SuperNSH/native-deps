@@ -122,7 +122,7 @@ jobs:
           echo "NSH_APPIMAGETOOL=$tool" >> "$GITHUB_ENV"
       # why: the runner's AppArmor refuses the user namespaces flatpak-builder needs, so it runs as root.
       # why: as root, flatpak refuses --user when SUDO_COMMAND names a program ending in "flatpak".
-      # why: bwrap on the runner gets "Permission denied" from a rofiles-fuse mount, and nsh passes flatpak-builder no option against it.
+      # why: bwrap on the runner also got "Permission denied" from a rofiles-fuse mount, and nsh passes flatpak-builder no option against it.
       - name: Run Flatpak as root
         run: |
           mkdir -p "$RUNNER_TEMP/bin"
@@ -138,7 +138,13 @@ jobs:
           curl -fsSL https://nsh.dev/install.sh | sh
           echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      # why: flatpak-builder's bwrap, run as root, gets "Permission denied" below /home/runner, which only its owner may enter.
+      - name: Copy the checkout out of /home/runner
+        run: |
+          sudo install -d -o "$(id -u)" -g "$(id -g)" /opt/native-deps
+          cp -a . /opt/native-deps
       - run: xvfb-run -a dbus-run-session -- e2e/package.sh linux
+        working-directory: /opt/native-deps
 
   packages-windows:
     name: nsh packages (Windows)
