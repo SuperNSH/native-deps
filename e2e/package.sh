@@ -15,8 +15,9 @@ expect="scanner=42 codec=7"
 original_path=$PATH
 
 fail() { echo "e2e: $*" >&2; exit 1; }
+# why: Perl sends a lone argument with spaces, such as "Native Deps.app", to the shell.
 bounded() {
-  if command -v timeout >/dev/null; then timeout 180 "$@"; else perl -e 'alarm shift; exec @ARGV or die' 180 "$@"; fi
+  if command -v timeout >/dev/null; then timeout 180 "$@"; else perl -e 'alarm shift; exec { $ARGV[0] } @ARGV or die "exec $ARGV[0]: $!\n"' 180 "$@"; fi
 }
 native() { if [ "$os" = windows ]; then cygpath -w "$1"; else echo "$1"; fi; }
 runs() {
