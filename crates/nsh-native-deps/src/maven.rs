@@ -34,16 +34,14 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     fmt, fs,
-    io::Read as _,
     path::{Path, PathBuf},
-    time::Duration,
 };
 
 use anyhow::{Context as _, bail};
 use quick_xml::events::Event;
 use serde_json::{Value, json};
 
-use crate::{ANDROID_KEY, METADATA_KEY};
+use crate::{ANDROID_KEY, METADATA_KEY, http};
 
 /// The repositories searched, in order, when none are given.
 pub const DEFAULT_REPOSITORIES: &[&str] = &[
@@ -169,10 +167,6 @@ pub trait Source {
     fn describe(&self, path: &str) -> String;
 }
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
-const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
-const BODY_TIMEOUT: Duration = Duration::from_secs(600);
-
 /// Repositories by URL, `https://` or `file://`, searched in order.
 pub struct Repositories {
     urls: Vec<String>,
@@ -203,35 +197,7 @@ impl Repositories {
                 Err(e) => Err(e).with_context(|| format!("read {path}")),
             };
         }
-        let agent = self.agent.get_or_insert_with(|| {
-            ureq::Agent::config_builder()
-                .timeout_resolve(Some(CONNECT_TIMEOUT))
-                .timeout_connect(Some(CONNECT_TIMEOUT))
-                .timeout_send_request(Some(RESPONSE_TIMEOUT))
-                .timeout_recv_response(Some(RESPONSE_TIMEOUT))
-                .timeout_recv_body(Some(BODY_TIMEOUT))
-                .http_status_as_error(false)
-                .user_agent(concat!("nsh/", env!("CARGO_PKG_VERSION")))
-                .build()
-                .into()
-        });
-        let mut response = agent
-            .get(url)
-            .call()
-            .with_context(|| format!("GET {url}"))?;
-        match response.status().as_u16() {
-            200 => {
-                let mut body = Vec::new();
-                response
-                    .body_mut()
-                    .as_reader()
-                    .read_to_end(&mut body)
-                    .with_context(|| format!("reading {url}"))?;
-                Ok(Some(body))
-            }
-            404 | 410 => Ok(None),
-            code => bail!("GET {url}: HTTP {code}"),
-        }
+        http::get(self.agent.get_or_insert_with(http::agent), url)
     }
 }
 

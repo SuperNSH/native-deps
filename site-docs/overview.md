@@ -10,7 +10,7 @@ A crate lists its native dependencies once, in `Cargo.toml`. `nsh-native-deps` u
 - **A library for `build.rs`** links Apple frameworks and Linux or Windows libraries.
 - **A command, `nsh-native-deps`,** copies dynamic libraries into the package `nsh package` made, and downloads Android libraries from Maven.
 
-It does not change NSH, and `nsh package` and `nsh run` stay offline.
+It does not change NSH. `nsh package` and `nsh run` stay offline, except for the first build of a crate that ships [npm files](/native-deps/latest/docs/guides/npm-assets/).
 
 ## Installation
 
@@ -66,7 +66,7 @@ nsh-native-deps android sync --crate
 | Windows | `.lib`, `.dll` | `embed` copies `.dll` files |
 | Android | Nothing to link | `android` commands vendor `.aar` and `.jar` files before packaging |
 
-There is no web support.
+On the web there is nothing to link. A crate can ship [npm files](/native-deps/latest/docs/guides/npm-assets/) as its assets.
 
 ## What has been checked
 
@@ -80,4 +80,5 @@ Details are in the [README](https://github.com/SuperNSH/native-deps/blob/master/
 
 - [Linking and embedding SDKs](/native-deps/latest/docs/guides/link-and-embed/)
 - [Android libraries](/native-deps/latest/docs/guides/android-libraries/)
+- [npm files for the web](/native-deps/latest/docs/guides/npm-assets/)
 - [API and commands](/native-deps/latest/docs/api/rust-and-cli/)

@@ -47,8 +47,9 @@ jobs:
         with:
           toolchain: stable
           components: clippy
-      - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked
+      - run: cargo clippy --locked --all-targets --all-features -- -D warnings
+      - run: cargo clippy --locked --all-targets --no-default-features --features npm -- -D warnings
+      - run: cargo test --locked --all-features
 
   # What publish.yml uploads, packaged and built from the package.
   package:

@@ -23,6 +23,7 @@ summary: The command line and the public Rust items.
 | --- | --- |
 | `cli` (default) | The command, and `maven` |
 | `maven` | The `maven` module |
+| `npm` | `npm_assets` |
 
 Build scripts turn default features off.
 
@@ -31,6 +32,7 @@ Build scripts turn default features off.
 ```rust
 link_declared() -> anyhow::Result<()>
 link(path: impl AsRef<Path>, whole_archive: bool) -> anyhow::Result<()>
+npm_assets() -> anyhow::Result<()>
 declared(manifest: &Path, platform: Platform, crate_name: &str) -> anyhow::Result<Vec<Framework>>
 frameworks_of(table: &Value, dir: &Path, platform: Platform, crate_name: &str) -> anyhow::Result<Vec<Framework>>
 directives(frameworks: &[Framework], target: Target) -> anyhow::Result<Vec<String>>
