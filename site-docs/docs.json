@@ -75,6 +75,12 @@
           "file": "guides/android-libraries.md",
           "title": "Android Libraries",
           "lang": "rust"
+        },
+        {
+          "slug": "guides/npm-assets",
+          "file": "guides/npm-assets.md",
+          "title": "npm Files for the Web",
+          "lang": "rust"
         }
       ]
     },

@@ -17,6 +17,7 @@ default = ["cli"]
 cli = ["maven", "dep:base64", "dep:clap", "dep:flate2", "dep:md-5", "dep:tar", "dep:zip"]
 # The Android resolver (`nsh_native_deps::maven`), which the command uses.
 maven = ["dep:quick-xml", "dep:serde", "dep:serde_json", "dep:sha1", "dep:sha2", "dep:toml_edit", "dep:ureq"]
+npm = ["dep:base64", "dep:flate2", "dep:sha2", "dep:tar", "dep:ureq"]
 
 [[bin]]
 name = "nsh-native-deps"

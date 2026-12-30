@@ -48,8 +48,15 @@ use std::{
 use anyhow::{Context as _, bail};
 
 pub mod desktop;
+#[cfg(any(feature = "maven", feature = "npm"))]
+mod http;
 #[cfg(feature = "maven")]
 pub mod maven;
+#[cfg(feature = "npm")]
+mod npm;
+
+#[cfg(feature = "npm")]
+pub use npm::npm_assets;
 
 /// The table of a crate's `Cargo.toml` this crate reads.
 pub const METADATA_KEY: &str = "nsh-native-deps";
@@ -603,15 +610,28 @@ pub fn directives(frameworks: &[Framework], target: Target) -> anyhow::Result<Ve
     Ok(lines)
 }
 
-/// Links the frameworks the crate being built lists in its `Cargo.toml`
-/// `[package.metadata.nsh-native-deps]` for the target Cargo builds: call it
-/// from the crate's `build.rs`. Other targets link nothing.
-pub fn link_declared() -> anyhow::Result<()> {
+fn crate_dir() -> anyhow::Result<PathBuf> {
     let dir = PathBuf::from(
         std::env::var_os("CARGO_MANIFEST_DIR")
             .context("not run by Cargo: no CARGO_MANIFEST_DIR")?,
     );
-    let manifest = dir.join("Cargo.toml");
+    // why: nsh builds a crate made for another NSH version from a generated manifest without its metadata, and names the real crate in this file.
+    let moved = dir.join("nsh-source-dir");
+    match fs::read_to_string(&moved) {
+        Ok(source) => {
+            println!("cargo:rerun-if-changed={}", moved.display());
+            Ok(PathBuf::from(source.trim()))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(dir),
+        Err(e) => Err(e).with_context(|| format!("cannot read {}", moved.display())),
+    }
+}
+
+/// Links the frameworks the crate being built lists in its `Cargo.toml`
+/// `[package.metadata.nsh-native-deps]` for the target Cargo builds: call it
+/// from the crate's `build.rs`. Other targets link nothing.
+pub fn link_declared() -> anyhow::Result<()> {
+    let manifest = crate_dir()?.join("Cargo.toml");
     println!("cargo:rerun-if-changed={}", manifest.display());
     let triple = std::env::var("TARGET").context("not run by Cargo: no TARGET")?;
     let Some(platform) = Platform::of_triple(&triple) else {
@@ -643,9 +663,8 @@ pub fn directives_for(frameworks: &[Framework], triple: &str) -> anyhow::Result<
 /// `nsh-native-deps embed` finds only what a crate declares.
 pub fn link(path: impl AsRef<Path>, whole_archive: bool) -> anyhow::Result<()> {
     let triple = std::env::var("TARGET").context("not run by Cargo: no TARGET")?;
-    let dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap_or_default());
     let framework = Framework {
-        path: dir.join(path.as_ref()),
+        path: crate_dir()?.join(path.as_ref()),
         whole_archive,
         listed: format!("build.rs `{}`", path.as_ref().display()),
     };

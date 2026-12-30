@@ -13,8 +13,9 @@ android = ["com.google.mlkit:text-recognition:16.0.1"]
 
 - **iOS, macOS, Linux, Windows**: NSH links what a crate's build script asks for, so an nshm that wraps an SDK links it from its own `build.rs` ([NSH's guide](https://github.com/longbridge/nsh/blob/main/website/docs/nshm.md)). `nsh-native-deps` does that from the list, picking each target's library. After `nsh package` it copies the SDK's dynamic libraries into the package (and signs them, on Apple's platforms), which a build script cannot do.
 - **Android**: NSH packages the library files it is given and resolves no Maven dependencies. `nsh-native-deps android` resolves a library and everything it depends on as Gradle does, downloads the files, and lists them where NSH reads them.
+- **Web**: `npm_assets` downloads the npm files a crate lists and ships them as its assets, from the crate's `build.rs`. See [npm files](#npm-files).
 
-NSH itself is unchanged, and `nsh package` and `nsh run` stay offline.
+NSH itself is unchanged, and `nsh package` and `nsh run` stay offline, except for the first build of a crate that uses `npm_assets`.
 
 This crate replaces `nsh-frameworks` and `nsh-maven`: see [Moving](#moving).
 
@@ -37,6 +38,8 @@ Android: the resolver was checked offline against Gradle 9.3.1 with the Android 
 - A vendored closure (`lifecycle-process`, `coroutines-android`, `okhttp`: 19 files) was packaged with NSH and ran on an Android emulator.
 
 Against the live Google Maven repository and Maven Central, `androidx.core:core-ktx:1.15.0`, `okhttp:4.12.0` and `com.google.mlkit:text-recognition:16.0.1` resolved and downloaded together (70 modules, 65 files, every checksum checked). That set was not packaged or compared with Gradle's.
+
+npm files: the tests use small packages made on the spot, and a stand-in for `nsh-core`. No real npm package has been shipped in an NSH web app yet.
 
 Not yet checked: device packages signed with an identity, `.ipa` files, `nsh run --target ios-simulator` (`SIMCTL_CHILD_…`), Intel Macs, Mac Catalyst.
 
@@ -131,6 +134,58 @@ A crate's libraries are also listed in `[package.metadata.nsh-native-deps] andro
 
 Every run resolves the whole set again from the libraries named, and replaces exactly the files and entries the previous run added. Entries of your own stay first. `android/maven/maven.json` records the libraries, the repositories and each file's SHA-256: commit it with the files, or commit it alone and run `nsh-native-deps android sync` to download them.
 
+### npm files
+
+A crate can ship files of an npm package, such as a script and its `.wasm`, that its code loads at run time. List them in `Cargo.toml`:
+
+```toml
+[[package.metadata.nsh-npm-assets]]
+name = "example-wasm"
+version = "1.2.3"
+integrity = "sha512-..."
+files = { "dist/example.js" = "example.js", "dist/example.wasm" = "example.wasm" }
+
+[build-dependencies]
+nsh-native-deps = { version = "0.4", default-features = false, features = ["npm"] }
+```
+
+download them from `build.rs`:
+
+```rust
+fn main() {
+    nsh_native_deps::npm_assets().unwrap();
+}
+```
+
+and register them in the crate's `#[native_module]` function:
+
+```rust
+registry.assets_for(&[nsh_core::platform::Os::Web], include!(concat!(env!("OUT_DIR"), "/nsh_npm_assets.rs")));
+```
+
+The app loads them from `asset:/@<crate>/example.js`. It needs no extra command and no change to its `nsh.json`.
+
+- `version` is one exact version.
+- `integrity` is npm's SHA-512 of the package: `npm view example-wasm@1.2.3 dist.integrity` prints it. A package that does not match it stops the build.
+- `files` gives each file in the package its asset name. Only these files are unpacked. No package manager is used, and install scripts never run.
+
+| Case | What happens |
+| --- | --- |
+| The first build | Downloads the package from `registry.npmjs.org` into `npm-cache` in NSH's home (`NSH_HOME`, else `~/.nsh`) |
+| Later builds, and other crates | Use the cached package, and check its checksum again |
+| `CARGO_NET_OFFLINE=true`, which NSH sets for vendored builds | Uses the cache only. A package that is not there stops the build |
+| docs.rs | Ships an empty list, downloads nothing |
+| A package is removed from `Cargo.toml` | The next build removes its files |
+
+Every target's build downloads the package, because NSH reads a crate's assets before it knows the target. `assets_for` keeps the files out of the other targets' packages.
+
+Limits:
+
+- The files are assets. TSX cannot `import` them: keep JavaScript that TSX imports in the crate itself.
+- A package's own dependencies are not downloaded: list each package you need.
+- Only the public npm registry is used, and `.npmrc` is not read.
+- `cargo build --offline` does not tell a build script that it is offline: set `CARGO_NET_OFFLINE=true`.
+
 ## How Android libraries resolve
 
 - **Gradle module metadata** (`.module`), where the POM says it was published with it:
@@ -181,12 +236,13 @@ From `nsh-maven`:
 - `crates/nsh-native-deps/src/lib.rs`: targets, XCFramework libraries, the build script directives, the `Cargo.toml` table.
 - `crates/nsh-native-deps/src/desktop.rs`: Linux and Windows libraries.
 - `crates/nsh-native-deps/src/maven.rs`: the Android resolver, the vendoring and their tests.
+- `crates/nsh-native-deps/src/npm.rs`: npm files as assets, and `npm/tests.rs`, their tests.
 - `crates/nsh-native-deps/src/embed.rs`, `android.rs`, `main.rs`: the `nsh-native-deps` command.
 - `crates/nsh-native-deps/src/tests.rs`: the library's tests.
 
 ## Checks
 
-CI (`.github/workflows/ci.yml`) runs `cargo fmt --all -- --check`, then Clippy (`-D warnings`) and the tests on Linux, macOS and Windows, and `e2e/run.sh` on Linux and Windows. The unit tests build XCFrameworks in temporary directories; none runs Xcode's tools. The Android tests resolve against repositories in memory; none reaches the network.
+CI (`.github/workflows/ci.yml`) runs `cargo fmt --all -- --check`, then Clippy (`-D warnings`) and the tests on Linux, macOS and Windows, and `e2e/run.sh` on Linux and Windows. The unit tests build XCFrameworks in temporary directories; none runs Xcode's tools. The Android tests resolve against repositories in memory, and the npm tests make their own packages; none reaches the network.
 
 ## Licence
 
